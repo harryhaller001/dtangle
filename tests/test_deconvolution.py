@@ -5,7 +5,7 @@ import pytest
 from anndata import AnnData
 from scipy import sparse
 
-from dtangle import deconvolut
+from dtangle import deconvolut, deconvolut2
 
 
 def _toy_matrix() -> np.ndarray:
@@ -314,3 +314,222 @@ def test_deconvolut_handles_duplicate_mixture_feature_names() -> None:
     assert result is None
     assert "dup_mix" in mixture.obsm
     assert list(mixture.obsm["dup_mix"].columns) == ["A", "B"]
+
+
+# ---------------------------------------------------------------------------
+# deconvolut2 tests
+# ---------------------------------------------------------------------------
+
+_FAST_OPTS = {"maxiter": 200, "ninit": 10}
+
+
+def test_deconvolut2_writes_to_obsm_and_uns_inplace() -> None:
+    """deconvolut2 writes results in-place and stores diagnostics."""
+    mixture = _make_mixture_adata()
+    reference = _make_reference_adata()
+
+    result = deconvolut2(
+        mixture,
+        reference,
+        "cell_type",
+        markers={"A": ["g0"], "B": ["g1"]},
+        n_markers=1,
+        seed=0,
+        optim_opts=_FAST_OPTS,
+        key_added="dt2",
+    )
+
+    assert result is None
+    assert "dt2" in mixture.obsm
+    assert "dt2" in mixture.uns
+    assert list(mixture.obsm["dt2"].index) == ["m0", "m1"]
+    assert list(mixture.obsm["dt2"].columns) == ["A", "B"]
+    uns = mixture.uns["dt2"]
+    assert "markers" in uns
+    assert "n_markers" in uns
+    assert "weights" in uns
+    assert "cell_types" in uns
+    assert "diag" in uns
+    diag = uns["diag"]
+    assert all(k in diag for k in ("resids_hat", "resids_opt", "loss_hat", "loss_opt", "p_opt"))
+
+
+def test_deconvolut2_proportions_sum_to_one_with_sto() -> None:
+    """When sto=True (default) proportions must sum to one."""
+    mixture = _make_mixture_adata()
+    reference = _make_reference_adata()
+
+    deconvolut2(
+        mixture,
+        reference,
+        "cell_type",
+        markers={"A": ["g0"], "B": ["g1"]},
+        n_markers=1,
+        sto=True,
+        seed=0,
+        optim_opts=_FAST_OPTS,
+        key_added="dt2_sto",
+    )
+
+    row_sums = mixture.obsm["dt2_sto"].to_numpy().sum(axis=1)
+    np.testing.assert_allclose(row_sums, np.ones(2), atol=1e-6)
+
+
+def test_deconvolut2_seed_reproducibility() -> None:
+    """Same seed must produce identical results across two runs."""
+
+    def _run(key: str) -> np.ndarray:
+        mix = _make_mixture_adata()
+        ref = _make_reference_adata()
+        deconvolut2(
+            mix,
+            ref,
+            "cell_type",
+            markers={"A": ["g0"], "B": ["g1"]},
+            n_markers=1,
+            seed=42,
+            optim_opts=_FAST_OPTS,
+            key_added=key,
+        )
+        return mix.obsm[key].to_numpy()
+
+    np.testing.assert_array_equal(_run("run1"), _run("run2"))
+
+
+def test_deconvolut2_loss_l2() -> None:
+    """L2 loss variant should run and give valid proportions."""
+    mixture = _make_mixture_adata()
+    reference = _make_reference_adata()
+
+    deconvolut2(
+        mixture,
+        reference,
+        "cell_type",
+        markers={"A": ["g0"], "B": ["g1"]},
+        n_markers=1,
+        loss_smry="L2",
+        seed=0,
+        optim_opts=_FAST_OPTS,
+        key_added="dt2_l2",
+    )
+
+    props = mixture.obsm["dt2_l2"].to_numpy()
+    assert props.shape == (2, 2)
+    np.testing.assert_allclose(props.sum(axis=1), np.ones(2), atol=1e-6)
+
+
+def test_deconvolut2_variance_weights() -> None:
+    """weights='variance' should run without error and produce valid proportions."""
+    mixture = _make_mixture_adata()
+    reference = _make_reference_adata()
+
+    deconvolut2(
+        mixture,
+        reference,
+        "cell_type",
+        markers={"A": ["g0"], "B": ["g1"]},
+        n_markers=1,
+        weights="variance",
+        seed=0,
+        optim_opts=_FAST_OPTS,
+        key_added="dt2_var",
+    )
+
+    props = mixture.obsm["dt2_var"].to_numpy()
+    assert props.shape == (2, 2)
+    assert np.all(props >= 0)
+    np.testing.assert_allclose(props.sum(axis=1), np.ones(2), atol=1e-6)
+
+
+def test_deconvolut2_dtangle_init_false() -> None:
+    """dtangle_init=False should use uniform initialization and still converge."""
+    mixture = _make_mixture_adata()
+    reference = _make_reference_adata()
+
+    deconvolut2(
+        mixture,
+        reference,
+        "cell_type",
+        markers={"A": ["g0"], "B": ["g1"]},
+        n_markers=1,
+        dtangle_init=False,
+        seed=0,
+        optim_opts=_FAST_OPTS,
+        key_added="dt2_noinit",
+    )
+
+    props = mixture.obsm["dt2_noinit"].to_numpy()
+    assert props.shape == (2, 2)
+    np.testing.assert_allclose(props.sum(axis=1), np.ones(2), atol=1e-6)
+
+
+def test_deconvolut2_constr_eq_solve() -> None:
+    """eq_solve constraint should run and produce valid proportions."""
+    mixture = _make_mixture_adata()
+    reference = _make_reference_adata()
+
+    deconvolut2(
+        mixture,
+        reference,
+        "cell_type",
+        markers={"A": ["g0"], "B": ["g1"]},
+        n_markers=1,
+        seed=0,
+        optim_opts={**_FAST_OPTS, "constr": "eq_solve"},
+        key_added="dt2_eq_solve",
+    )
+
+    props = mixture.obsm["dt2_eq_solve"].to_numpy()
+    assert props.shape == (2, 2)
+    np.testing.assert_allclose(props.sum(axis=1), np.ones(2), atol=1e-6)
+
+
+def test_deconvolut2_copy_mode() -> None:
+    """copy=True returns a new AnnData and leaves the original untouched."""
+    mixture = _make_mixture_adata()
+    reference = _make_reference_adata()
+
+    out = deconvolut2(
+        mixture,
+        reference,
+        "cell_type",
+        markers={"A": ["g0"], "B": ["g1"]},
+        n_markers=1,
+        seed=0,
+        optim_opts=_FAST_OPTS,
+        key_added="dt2",
+        copy=True,
+    )
+
+    assert isinstance(out, AnnData)
+    assert out is not mixture
+    assert "dt2" in out.obsm
+    assert "dt2" not in mixture.obsm
+
+
+def test_deconvolut2_raises_for_invalid_loss() -> None:
+    """deconvolut2 raises ValueError for an unknown loss_smry value."""
+    mixture = _make_mixture_adata()
+    reference = _make_reference_adata()
+
+    with pytest.raises(ValueError, match="loss_smry must be"):
+        deconvolut2(
+            mixture,
+            reference,
+            "cell_type",
+            markers={"A": ["g0"], "B": ["g1"]},
+            n_markers=1,
+            loss_smry="invalid",
+        )
+
+
+def test_deconvolut2_raises_for_non_anndata() -> None:
+    """deconvolut2 raises TypeError when inputs are not AnnData."""
+    reference = _make_reference_adata()
+    mixture = _make_mixture_adata()
+
+    with pytest.raises(TypeError, match="Y must be AnnData"):
+        deconvolut2(_toy_matrix(), reference, "cell_type")  # type: ignore[arg-type]
+
+    with pytest.raises(TypeError, match="references must be AnnData"):
+        deconvolut2(mixture, _toy_matrix(), "cell_type")  # type: ignore[arg-type]
