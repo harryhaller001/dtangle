@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
+from typing import Literal
 
 import numpy as np
 import pandas as pd
@@ -42,7 +43,7 @@ def deconvolut(
     data_type: str | None = None,
     gamma: float | None = None,
     markers: Mapping[str, Sequence[int | str]] | Sequence[Sequence[int | str]] | None = None,
-    marker_method: str = "ratio",
+    marker_method: Literal["ratio", "regression", "diff", "p.value"] = "ratio",
     summary_fn: Callable[[np.ndarray], float] = np.mean,
     *,
     layer: str | None = None,
@@ -135,7 +136,7 @@ def deconvolut2(
     reference_annotation_col: str,
     n_markers: int | float | Sequence[int | float] | None = None,
     markers: Mapping[str, Sequence[int | str]] | Sequence[Sequence[int | str]] | None = None,
-    marker_method: str = "ratio",
+    marker_method: Literal["ratio", "regression", "diff", "p.value"] = "ratio",
     weights: str | np.ndarray | None = None,
     sto: bool = True,
     inv_scale: Callable[[np.ndarray], np.ndarray] = lambda x: np.power(2.0, x),

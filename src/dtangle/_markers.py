@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from typing import cast
+from typing import Literal, cast
 
 import numpy as np
 import pandas as pd
@@ -69,7 +69,7 @@ def find_markers(
     pure_samples: list[np.ndarray],
     cell_types: list[str],
     gamma: float,
-    marker_method: str,
+    marker_method: Literal["ratio", "regression", "diff", "p.value"],
 ) -> dict[str, np.ndarray]:
     k = len(pure_samples)
     n_genes = y.shape[1]
@@ -79,6 +79,7 @@ def find_markers(
         method = "diff"
 
     c = np.zeros((k, n_genes), dtype=float)
+    diff_c: np.ndarray | None = None
 
     if method == "ratio":
         eta_hats = []
@@ -110,23 +111,33 @@ def find_markers(
         for i, rows in enumerate(pure_samples):
             c[i, :] = np.mean(y[rows, :], axis=0)
 
+        # pre-compute diff scores for secondary sort (matches R's order(-value, -diff))
+        diff_c = np.zeros((k, n_genes), dtype=float)
+        for i, rows in enumerate(pure_samples):
+            diff_c[i, :] = np.median(y[rows, :], axis=0)
+        sorted_diff = np.sort(diff_c, axis=0)
+        second_diff = sorted_diff[-2, :] if k > 1 else sorted_diff[-1, :]
+        diff_c = diff_c - second_diff
+
         out = np.zeros((k, n_genes), dtype=float)
         for g in range(n_genes):
             xg = c[:, g]
             top = int(np.argmax(xg))
             second = int(np.argsort(xg)[-2]) if k > 1 else top
 
-            pvals = np.zeros(k, dtype=float)
+            scores = np.zeros(k, dtype=float)
             for j in range(k):
                 x1 = y[pure_samples[j], g]
                 x2 = y[pure_samples[second], g]
                 if len(x1) < 2 or len(x2) < 2:
-                    pvals[j] = np.nan
+                    scores[j] = np.nan
                     continue
-                _, pval = stats.ttest_ind(x1, x2, equal_var=True, nan_policy="omit")
-                pvals[j] = np.nan if np.isnan(pval) else pval
-            pvals[np.arange(k) != top] = 0.0
-            out[:, g] = pvals
+                t_stat, _ = stats.ttest_ind(x1, x2, equal_var=True)
+                # R uses pt(abs(t), df) — the t-CDF — not the p-value;
+                # higher CDF → more significant, compatible with argmax ranking.
+                scores[j] = stats.t.cdf(abs(t_stat), df=len(x1) + len(x2) - 2)
+            scores[np.arange(k) != top] = 0.0
+            out[:, g] = scores
         c = out
 
     else:
@@ -135,6 +146,11 @@ def find_markers(
     top_idx = np.argmax(c, axis=0)
     top_val = c[top_idx, np.arange(n_genes)]
 
+    diff_top_val: np.ndarray | None = None
+    if diff_c is not None:
+        diff_top_idx = np.argmax(diff_c, axis=0)
+        diff_top_val = diff_c[diff_top_idx, np.arange(n_genes)]
+
     markers_by_type: dict[str, np.ndarray] = {}
     for i, ct in enumerate(cell_types):
         genes = np.where(top_idx == i)[0]
@@ -142,7 +158,10 @@ def find_markers(
             # Fall back to per-type ranking when no gene is uniquely assigned.
             markers_by_type[ct] = np.argsort(-c[i, :])
             continue
-        order = np.argsort(-top_val[genes])
+        if diff_top_val is not None:
+            order = np.lexsort((-diff_top_val[genes], -top_val[genes]))
+        else:
+            order = np.argsort(-top_val[genes])
         markers_by_type[ct] = genes[order]
 
     return markers_by_type
@@ -183,7 +202,7 @@ def process_markers(
     *,
     n_markers: int | float | Sequence[int | float] | None,
     markers: Mapping[str, Sequence[int | str]] | Sequence[Sequence[int | str]] | None,
-    marker_method: str,
+    marker_method: Literal["ratio", "regression", "diff", "p.value"],
     gamma: float,
 ) -> tuple[dict[str, np.ndarray], list[int]]:
     if markers is None:
