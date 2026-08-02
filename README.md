@@ -22,12 +22,12 @@ Requires `python>=3.11`.
 from dtangle import deconvolut
 
 deconvolut(
-	mixture_adata,
-	reference_adata,
-	"cell_type",
-	markers={"A": ["g0"], "B": ["g1"]},
-	n_markers=1,
-	key_added="dtangle",
+    mixture_adata,
+    reference_adata,
+    "cell_type",
+    markers={"A": ["g0"], "B": ["g1"]},
+    n_markers=1,
+    key_added="dtangle",
 )
 
 # Results are written to:
